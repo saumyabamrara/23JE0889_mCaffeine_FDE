@@ -74,7 +74,7 @@ def readable_order(db, order_id, user):
     return order
 
 
-def order_page(db, user, order, *, items=None, error=None, status=200):
+def order_page(db, user, order, *, items=None, error=None, fields=None, status=200):
     if items is None:
         items = db.execute(
             "SELECT * FROM po_app.items WHERE order_id=%s ORDER BY position", (order["id"],)
@@ -84,6 +84,7 @@ def order_page(db, user, order, *, items=None, error=None, status=200):
     ).fetchall()
     return render(
         "order", status, user=user, order=order, items=items, history=history, error=error,
+        field_errors=fields or {},
         editable=can_edit(user, order),
         can_decide=user["can_approve"] and order["owner"] != user["username"] and order["status"] == "SUBMITTED",
     )
@@ -214,20 +215,38 @@ def parse_decimal(value, places=2, ceiling=Decimal("10000000000000")):
     return result
 
 
+class InvalidDetails(ValueError):
+    def __init__(self, fields):
+        self.fields = fields
+        super().__init__(" ".join(dict.fromkeys(fields.values())))
+
+
 def parse_details(fields, items, *, submit):
     fields["number"] = fields["number"].strip().upper() or None
     fields["vendor"] = fields["vendor"].strip()
-    if len(fields["number"] or "") > 100 or len(fields["vendor"]) > 200:
-        raise ValueError("Use at most 100 characters for the PO number and 200 for the vendor.")
-    if submit and not (fields["number"] and fields["vendor"] and fields["po_date"] and fields["document_total"]):
-        raise ValueError("Enter the PO number, date, vendor and printed total before submitting.")
+    errors = {}
+    if submit:
+        for name, label in (("number", "the PO number"), ("po_date", "the PO date"),
+                            ("vendor", "the vendor"), ("document_total", "the printed total")):
+            if not (fields[name] or "").strip():
+                errors[name] = f"Enter {label}."
+    if len(fields["number"] or "") > 100:
+        errors["number"] = "Use at most 100 characters for the PO number."
+    if len(fields["vendor"]) > 200:
+        errors["vendor"] = "Use at most 200 characters for the vendor."
     try:
-        fields["po_date"] = date.fromisoformat(fields["po_date"]) if fields["po_date"] else None
-        fields["document_total"] = parse_decimal(fields["document_total"]) if fields["document_total"] else None
+        fields["po_date"] = date.fromisoformat(fields["po_date"].strip()) if fields["po_date"].strip() else None
+    except ValueError:
+        errors["po_date"] = "Enter a valid PO date."
+    try:
+        fields["document_total"] = parse_decimal(fields["document_total"]) if fields["document_total"].strip() else None
     except (ValueError, InvalidOperation):
-        raise ValueError("Enter a valid date and a non-negative printed total with up to two decimal places.") from None
+        errors["document_total"] = "Enter a non-negative printed total with up to two decimal places."
+    if errors:
+        raise InvalidDetails(errors)
     parsed = []
     for i, row in enumerate(items, start=1):
+        row = {name: value.strip() for name, value in row.items()}
         try:
             quantity = parse_decimal(row["quantity"], 3, Decimal("1000000000"))
             unit_price = parse_decimal(row["unit_price"])
@@ -235,15 +254,15 @@ def parse_details(fields, items, *, submit):
             if not row["sku"] or not row["description"] or quantity <= 0 or unit_price <= 0:
                 raise ValueError
         except (ValueError, InvalidOperation):
-            raise ValueError(f"Line {i} needs a SKU, description, positive quantity and price, and a valid line amount.") from None
+            raise InvalidDetails({f"line_{i}": f"Line {i} needs a SKU, description, positive quantity and price, and a valid line amount."}) from None
         if submit and abs(quantity * unit_price - line_total) > 1:
-            raise ValueError(f"Line {i} amount does not match quantity × unit price.")
+            raise InvalidDetails({f"line_total_{i}": f"Line {i} amount should be {(quantity * unit_price):,.2f} (quantity × unit price)."})
         parsed.append((row["sku"], row["description"], quantity, unit_price, line_total))
     calculated = sum(row[4] for row in parsed) if parsed else None
     if calculated is not None and calculated >= Decimal("10000000000000"):
-        raise ValueError("The combined line amount exceeds the maximum supported total.")
+        raise InvalidDetails({"document_total": "The combined line amount exceeds the maximum supported total."})
     if submit and calculated is not None and abs(calculated - fields["document_total"]) > 1:
-        raise ValueError(f"The {calculated:,.2f} line-item total differs from the {fields['document_total']:,.2f} printed total.")
+        raise InvalidDetails({"document_total": f"The {calculated:,.2f} line-item total differs from the {fields['document_total']:,.2f} printed total."})
     return fields, parsed, calculated
 
 
@@ -271,10 +290,10 @@ def edit_order(
         raise HTTPException(422, "Submit up to 100 complete line item rows.")
     item_fields = ("sku", "description", "quantity", "unit_price", "line_total")
     items = [
-        dict(zip(item_fields, map(str.strip, row)))
+        dict(zip(item_fields, row))
         for row in zip(sku, description, quantity, unit_price, line_total) if any(x.strip() for x in row)
     ]
-    fields = {"number": number, "po_date": po_date, "vendor": vendor, "document_total": document_total.strip()}
+    fields = {"number": number, "po_date": po_date, "vendor": vendor, "document_total": document_total}
     with connect() as db:
         order = order_by_id(db, order_id, lock=True)
         if not user["can_create"] or order["owner"] != user["username"]:
@@ -283,8 +302,8 @@ def edit_order(
             raise HTTPException(409, "This purchase order is locked.")
         try:
             cleaned, parsed, calculated = parse_details(fields.copy(), items, submit=action == "submit")
-        except ValueError as exc:
-            return order_page(db, user, {**order, **fields}, items=items, error=str(exc), status=422)
+        except InvalidDetails as exc:
+            return order_page(db, user, {**order, **fields}, items=items, error=str(exc), fields=exc.fields, status=422)
         try:
             with db.transaction():
                 db.execute(
@@ -297,7 +316,8 @@ def edit_order(
                 if action == "submit":
                     change_status(db, order_id, user, "SUBMITTED", "resubmitted" if order["status"] == "REJECTED" else "submitted")
         except psycopg.errors.UniqueViolation:
-            return order_page(db, user, {**order, **fields}, items=items, error="That PO number already exists.", status=409)
+            message = "That PO number already exists."
+            return order_page(db, user, {**order, **fields}, items=items, error=message, fields={"number": message}, status=409)
     return RedirectResponse(f"/orders/{order_id}", 303)
 
 

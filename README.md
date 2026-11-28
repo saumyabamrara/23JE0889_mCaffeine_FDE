@@ -44,6 +44,8 @@ L1 extracts the PO number, date, vendor, and printed total. L2 extracts line ite
 
 Scanned, garbled and unsupported templates can be entered manually. OCR is deferred. A future OCR step would rasterize pages, read text with coordinates, feed the results into the same parser and require human review for uncertain fields. The parser targets the provided layouts, with a 30-page limit and up to 100 line items.
 
+The live demo already contains the clean QA sample under **lead1 → My purchase orders → PO-2026-001**. Open that record to inspect its five extracted rows. Uploading the unmodified clean or resent PDF again exercises duplicate detection. To try a fresh clean upload on this shared demo, change the PO number in the source document to a new value and export it as a text-selectable PDF, or use a new digital PO in the same layout.
+
 This project uses FastAPI, Jinja, psycopg, bcrypt and Supabase Storage. It uses a small app-managed bcrypt login and hashed server-side sessions in the private Postgres schema. It uses no starter template. Render Free can take about a minute to wake and a paused Supabase Free project can be resumed from its dashboard.
 
 ## Troubleshooting

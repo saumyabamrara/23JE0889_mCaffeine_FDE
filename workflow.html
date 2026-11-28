@@ -46,13 +46,16 @@
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if editable %}
 {% if order.extraction_method == 'unreadable' %}<p class="notice">This PDF could not be read automatically. Enter the details manually. The original PDF is saved.</p>{% endif %}
+{% macro invalid(name) %}{% if field_errors.get(name) %} aria-invalid="true" aria-describedby="error-{{ name }}"{% endif %}{% endmacro %}
+{% macro inline_error(name) %}{% if field_errors.get(name) %}<small id="error-{{ name }}" class="inline-error">{{ field_errors[name] }}</small>{% endif %}{% endmacro %}
+<style>input[aria-invalid=true]{border-color:#9c3439;background:#fff8f8}.inline-error{display:block;color:#82222b;font-weight:500;margin-bottom:8px}</style>
 <section class="card"><h2>PO details</h2><form method="post" action="/orders/{{ order.id }}">
 <input type="hidden" name="csrf" value="{{ user.csrf }}">
 <div class="grid">
-<label>PO number<input name="number" maxlength="100" value="{{ order.number or '' }}"></label>
-<label>PO date<input name="po_date" type="date" value="{{ order.po_date or '' }}"></label>
-<label>Vendor<input name="vendor" maxlength="200" value="{{ order.vendor or '' }}"></label>
-<label>Printed total (INR)<input name="document_total" inputmode="decimal" value="{{ order.document_total if order.document_total is not none else '' }}" class="{{ 'field-error' if error and 'total' in error else '' }}"></label>
+<label>PO number<input name="number" maxlength="100" value="{{ order.number or '' }}"{{ invalid('number') }}>{{ inline_error('number') }}</label>
+<label>PO date<input name="po_date" type="date" value="{{ order.po_date or '' }}"{{ invalid('po_date') }}>{{ inline_error('po_date') }}</label>
+<label>Vendor<input name="vendor" maxlength="200" value="{{ order.vendor or '' }}"{{ invalid('vendor') }}>{{ inline_error('vendor') }}</label>
+<label>Printed total (INR)<input name="document_total" inputmode="decimal" value="{{ order.document_total if order.document_total is not none else '' }}"{{ invalid('document_total') }}>{{ inline_error('document_total') }}</label>
 </div>
 <h2 class="spaced">Line items</h2>
 <p class="notice">{% if not items %}Line items not checked. Add rows to validate both line amounts and the printed total.{% else %}Quantity × unit price is checked against each line amount on submit.{% endif %}</p>
@@ -60,11 +63,11 @@
 <div class="scroll"><table><thead><tr><th>SKU</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Line amount</th><th></th></tr></thead>
 <tbody id="item-rows">
 {% for item in items or [{}] %}
-<tr{% if error and error.startswith('Line ' ~ loop.index ~ ' ') %} class="field-error"{% endif %}><td><input name="sku" aria-label="SKU" value="{{ item.get('sku','') }}"></td>
+<tr{% if field_errors.get('line_' ~ loop.index) %} class="field-error"{% endif %}><td><input name="sku" aria-label="SKU" value="{{ item.get('sku','') }}"></td>
 <td><input name="description" aria-label="Description" class="desc" value="{{ item.get('description','') }}"></td>
 <td><input name="quantity" inputmode="decimal" aria-label="Quantity" value="{{ item.get('quantity','') }}"></td>
 <td><input name="unit_price" inputmode="decimal" aria-label="Unit price" value="{{ item.get('unit_price','') }}"></td>
-<td><input name="line_total" inputmode="decimal" aria-label="Line amount" value="{{ item.get('line_total','') }}"></td>
+<td><input name="line_total" inputmode="decimal" aria-label="Line amount" value="{{ item.get('line_total','') }}"{{ invalid('line_total_' ~ loop.index) }}>{{ inline_error('line_total_' ~ loop.index) }}</td>
 <td><button type="button" class="secondary remove-row" aria-label="Remove line item">×</button></td></tr>
 {% endfor %}</tbody></table></div>
 <div class="actions"><button type="button" class="secondary" id="add-row">Add line item</button></div>
@@ -74,7 +77,12 @@
 const rows = document.querySelector('#item-rows');
 const blank = rows.firstElementChild.cloneNode(true);
 blank.classList.remove('field-error');
-blank.querySelectorAll('input').forEach(input => input.value = '');
+blank.querySelectorAll('.inline-error').forEach(message => message.remove());
+blank.querySelectorAll('input').forEach(input => {
+  input.value = '';
+  input.removeAttribute('aria-invalid');
+  input.removeAttribute('aria-describedby');
+});
 document.querySelector('#add-row').addEventListener('click', () => {
   const row = blank.cloneNode(true);
   rows.append(row);
