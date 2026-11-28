@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page == 'login' %}Sign in{% else %}Purchase orders{% endif %} · PEP Brands</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#192b3b;font:16px/1.45 system-ui,sans-serif}header{background:#142d3b;color:white}header>div,main{max-width:1100px;margin:auto;padding:18px 24px}header>div{display:flex;justify-content:space-between;align-items:center;gap:16px}header a{color:white;text-decoration:none}header form{display:inline;margin-left:12px}main{padding-top:30px}h1,h2{line-height:1.15;margin:0 0 14px}h2{font-size:1.2rem}p{margin:0 0 12px}.card{background:white;border:1px solid #d6e0e7;border-radius:12px;padding:20px;margin-bottom:18px}.login{max-width:420px;margin:30px auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}label{display:block;font-weight:600}input,textarea{width:100%;border:1px solid #aabac6;border-radius:6px;padding:8px;font:inherit;color:inherit;background:white;margin:3px 0 9px}input[type=file]{max-width:460px}button,.button{display:inline-block;background:#126056;color:white;border:0;border-radius:6px;padding:9px 13px;font:600 .9rem system-ui;cursor:pointer;text-decoration:none}.secondary{background:#e8eff3;color:#183347}.danger{background:#913535}a{color:#07564d}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #e7ab49;outline-offset:2px}.error{color:#82222b;background:#fff0f0;border:1px solid #edb5b8;border-radius:6px;padding:10px}.notice{color:#3d5364}.badge{display:inline-block;background:#eaf0f4;color:#244057;padding:3px 8px;border-radius:5px;font-size:.8rem;font-weight:700}.badge.APPROVED{background:#dcf2e5;color:#1e5234}.badge.REJECTED{background:#ffe9e9;color:#782c30}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:.92rem}th,td{padding:8px;border-bottom:1px solid #e1e8ec;vertical-align:top}td input{min-width:82px;margin:0}.desc{min-width:220px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.spaced{margin-top:16px}.meta{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;margin-bottom:12px}.muted{color:#496171}.grow{flex:1}.total{font-variant-numeric:tabular-nums}.back{display:inline-block;margin:0 0 10px}.field-error{border-color:#9c3439;background:#fff8f8}
+</style>
+</head>
+<body>
+<header><div><strong><a href="/orders">PEP Brands · Purchase Orders</a></strong>
+{% if user %}<div><span>{{ user.username }}</span><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Sign out</button></form></div>{% endif %}
+</div></header>
+<main>
+{% macro list_orders(rows, empty) %}
+{% if rows %}
+<div class="scroll"><table><thead><tr><th>PO</th><th>Vendor</th><th>Creator</th><th>Total (INR)</th><th>Status</th></tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="/orders/{{ row.id }}">{{ row.number or 'Untitled draft' }}</a></td><td>{{ row.vendor or '—' }}</td><td>{{ row.owner }}</td><td>{{ row.document_total if row.document_total is not none else '—' }}</td><td><span class="badge {{ row.status }}">{{ row.status }}</span></td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="notice">{{ empty }}</p>{% endif %}
+{% endmacro %}
+{% if page == 'login' %}
+<section class="card login"><h1>Sign in</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/login">
+<label>Username<input name="username" required autocomplete="username" maxlength="100"></label>
+<label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+<button>Sign in</button>
+</form></section>
+{% elif page == 'orders' %}
+<h1>Purchase orders</h1>
+{% if user.can_create %}
+<section class="card"><h2>Create a PO</h2><form action="/orders" method="post" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ user.csrf }}">
+<label>Original PDF (up to 5 MB)<input type="file" name="pdf" accept="application/pdf,.pdf" required></label>
+<button>Create draft</button></form></section>
+<section class="card"><h2>My purchase orders</h2>{{ list_orders(mine, 'Your drafts and submitted POs will appear here.') }}</section>
+{% endif %}
+{% if user.can_approve %}<section class="card"><h2>Approval queue</h2>{{ list_orders(queue, 'No purchase orders are waiting for approval.') }}</section>{% endif %}
+{% elif page == 'order' %}
+<a class="back" href="/orders">← All purchase orders</a>
+<div class="meta"><h1>{{ order.number or 'Untitled draft' }}</h1><span class="badge {{ order.status }}">{{ order.status }}</span></div>
+<p class="muted">{{ order.owner }} · {{ order.extraction_method|replace('_', ' ')|capitalize }}
+ · <a href="/orders/{{ order.id }}/pdf" target="_blank" rel="noopener noreferrer">Open original PDF</a></p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if editable %}
+<section class="card"><h2>PO details</h2><form method="post" action="/orders/{{ order.id }}">
+<input type="hidden" name="csrf" value="{{ user.csrf }}">
+<div class="grid">
+<label>PO number<input name="number" maxlength="100" value="{{ order.number or '' }}"></label>
+<label>PO date<input name="po_date" type="date" value="{{ order.po_date or '' }}"></label>
+<label>Vendor<input name="vendor" maxlength="200" value="{{ order.vendor or '' }}"></label>
+<label>Printed total (INR)<input name="document_total" inputmode="decimal" value="{{ order.document_total if order.document_total is not none else '' }}" class="{{ 'field-error' if error and 'total' in error else '' }}"></label>
+</div>
+<h2 class="spaced">Line items</h2>
+<p class="notice">{% if not items %}Line items not checked. Add rows to validate both line amounts and the printed total.{% else %}Quantity × unit price is checked against each line amount on submit.{% endif %}</p>
+{% if order.calculated_total is not none %}<p class="total">Calculated total · ₹{{ "{:,.2f}".format(order.calculated_total) }}</p>{% endif %}
+<div class="scroll"><table><thead><tr><th>SKU</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Line amount</th><th></th></tr></thead>
+<tbody id="item-rows">
+{% for item in items or [{}] %}
+<tr{% if error and error.startswith('Line ' ~ loop.index ~ ' ') %} class="field-error"{% endif %}><td><input name="sku" aria-label="SKU" value="{{ item.get('sku','') }}"></td>
+<td><input name="description" aria-label="Description" class="desc" value="{{ item.get('description','') }}"></td>
+<td><input name="quantity" inputmode="decimal" aria-label="Quantity" value="{{ item.get('quantity','') }}"></td>
+<td><input name="unit_price" inputmode="decimal" aria-label="Unit price" value="{{ item.get('unit_price','') }}"></td>
+<td><input name="line_total" inputmode="decimal" aria-label="Line amount" value="{{ item.get('line_total','') }}"></td>
+<td><button type="button" class="secondary remove-row" aria-label="Remove line item">×</button></td></tr>
+{% endfor %}</tbody></table></div>
+<div class="actions"><button type="button" class="secondary" id="add-row">Add line item</button></div>
+<div class="actions"><button class="secondary" name="action" value="save">Save changes</button><button name="action" value="submit">{{ 'Resubmit' if order.status == 'REJECTED' else 'Submit for approval' }}</button></div>
+</form></section>
+<script>
+const rows = document.querySelector('#item-rows');
+const blank = rows.firstElementChild.cloneNode(true);
+blank.classList.remove('field-error');
+blank.querySelectorAll('input').forEach(input => input.value = '');
+document.querySelector('#add-row').addEventListener('click', () => {
+  const row = blank.cloneNode(true);
+  rows.append(row);
+  row.querySelector('input').focus();
+});
+rows.addEventListener('click', (event) => {
+  if (event.target.closest('.remove-row')) event.target.closest('tr').remove();
+});
+</script>
+{% else %}
+<section class="card"><h2>PO details</h2><p>{{ order.vendor }} · {{ order.po_date.strftime('%d-%m-%Y') if order.po_date else '—' }}</p>
+<p class="total">Printed total · ₹{{ "{:,.2f}".format(order.document_total) if order.document_total is not none else '—' }}</p>
+{% if items %}<div class="scroll"><table><thead><tr><th>SKU</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Line amount</th></tr></thead><tbody>
+{% for item in items %}<tr><td>{{ item.sku }}</td><td>{{ item.description }}</td><td>{{ item.quantity }}</td><td>{{ item.unit_price }}</td><td>{{ item.line_total }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="notice">Line items not checked.</p>{% endif %}</section>
+{% endif %}
+{% if can_decide %}<section class="card"><h2>Review</h2><form method="post" action="/orders/{{ order.id }}/decision">
+<input type="hidden" name="csrf" value="{{ user.csrf }}"><label>Remark (required for rejection)<textarea name="remark" rows="3" maxlength="1000"></textarea></label>
+<div class="actions"><button name="action" value="approve">Approve</button><button class="danger" name="action" value="reject">Reject</button></div></form></section>{% endif %}
+<section class="card"><h2>Action history</h2>
+{% if history %}<div class="scroll"><table><thead><tr><th>Action</th><th>Actor</th><th>Time (database)</th><th>Remark</th></tr></thead><tbody>
+{% for event in history %}<tr><td>{{ event.action|capitalize }}</td><td>{{ event.actor }}</td><td>{{ event.at.strftime('%d %b %Y %H:%M %Z') }}</td><td>{{ event.remark or '—' }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="notice">Actions will appear after submission.</p>{% endif %}</section>
+{% else %}
+<section class="card"><h1>Purchase orders</h1><p class="error" role="alert">{{ error }}</p><a href="/login">Sign in</a> · <a href="/orders">All purchase orders</a></section>
+{% endif %}
+</main>
+</body>
+</html>
