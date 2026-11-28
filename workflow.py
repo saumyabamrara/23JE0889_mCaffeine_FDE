@@ -15,6 +15,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import storage
 from database import connect, token_hash, verify_password
+from pdf_extract import extract
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn.error")
@@ -155,18 +156,37 @@ def create_order(user=Depends(session_user), csrf: str = Form(), pdf: UploadFile
     order_id = uuid4()
     key = f"{order_id}.pdf"
     filename = re.split(r"[/\\]", pdf.filename or "original.pdf")[-1][:180] or "original.pdf"
+    header, extracted_items = extract(content)
+    method = "unreadable"
+    fields = dict(zip(("number", "po_date", "vendor", "document_total"), header)) if header else {}
+    items = []
+    calculated = None
+    if header:
+        method = "digital_header"
+        try:
+            fields, items, calculated = parse_details(fields.copy(), extracted_items, submit=False)
+        except ValueError:
+            fields, items, calculated = parse_details(fields.copy(), [], submit=False)
+        if items:
+            method = "digital_line_items"
     storage.upload(key, content)
     try:
         with connect() as db:
             db.execute(
-                "INSERT INTO po_app.orders (id,owner,object_key,filename) VALUES (%s,%s,%s,%s)",
-                (order_id, user["username"], key, filename),
+                """INSERT INTO po_app.orders
+                   (id,owner,object_key,filename,number,po_date,vendor,document_total,calculated_total,extraction_method)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (order_id, user["username"], key, filename, fields.get("number"), fields.get("po_date"),
+                 fields.get("vendor", ""), fields.get("document_total"), calculated, method),
             )
-    except (psycopg.Error, KeyError):
+            insert_items(db, order_id, items)
+    except psycopg.Error as exc:
         try:
             storage.remove(key)
         except storage.StorageUnavailable:
             logger.warning("Could not clean up an unlinked PO upload")
+        if isinstance(exc, psycopg.errors.UniqueViolation):
+            raise HTTPException(409, "That PO number already exists.") from None
         raise
     return RedirectResponse(f"/orders/{order_id}", 303)
 
@@ -227,6 +247,15 @@ def parse_details(fields, items, *, submit):
     return fields, parsed, calculated
 
 
+def insert_items(db, order_id, items):
+    if items:
+        with db.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO po_app.items VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                [(order_id, i, *item) for i, item in enumerate(items)],
+            )
+
+
 @router.post("/orders/{order_id}")
 def edit_order(
     order_id: UUID, user=Depends(session_user), csrf: str = Form(), action: str = Form(),
@@ -264,11 +293,7 @@ def edit_order(
                     (cleaned["number"], cleaned["po_date"], cleaned["vendor"], cleaned["document_total"], calculated, order_id),
                 )
                 db.execute("DELETE FROM po_app.items WHERE order_id=%s", (order_id,))
-                with db.cursor() as cursor:
-                    cursor.executemany(
-                        "INSERT INTO po_app.items VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                        [(order_id, i, *item) for i, item in enumerate(parsed)],
-                    )
+                insert_items(db, order_id, parsed)
                 if action == "submit":
                     change_status(db, order_id, user, "SUBMITTED", "resubmitted" if order["status"] == "REJECTED" else "submitted")
         except psycopg.errors.UniqueViolation:

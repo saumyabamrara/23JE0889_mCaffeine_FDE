@@ -45,6 +45,7 @@
  · <a href="/orders/{{ order.id }}/pdf" target="_blank" rel="noopener noreferrer">Open original PDF</a></p>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if editable %}
+{% if order.extraction_method == 'unreadable' %}<p class="notice">This PDF could not be read automatically. Enter the details manually. The original PDF is saved.</p>{% endif %}
 <section class="card"><h2>PO details</h2><form method="post" action="/orders/{{ order.id }}">
 <input type="hidden" name="csrf" value="{{ user.csrf }}">
 <div class="grid">
